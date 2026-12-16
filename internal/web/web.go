@@ -1,0 +1,159 @@
+// Package web serves the HTTP handlers and templates.
+package web
+
+import (
+	"errors"
+	"html/template"
+	"io"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"kas/internal/auth"
+	"kas/internal/ledger"
+	"kas/internal/storage"
+)
+
+const maxReceipt = 5 << 20 // 5 MB
+
+// Server holds the dependencies of the HTTP handlers.
+type Server struct {
+	auth *auth.Authenticator
+	mu   sync.Mutex
+}
+
+func New(a *auth.Authenticator) *Server {
+	return &Server{auth: a}
+}
+
+// Handler returns the routed HTTP handler.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /login", s.auth.Login)
+	mux.HandleFunc("POST /logout", s.auth.Logout)
+	mux.HandleFunc("GET /{$}", s.show)
+	mux.HandleFunc("POST /record", s.record)
+	mux.Handle("GET /receipts/", http.StripPrefix("/receipts/", http.FileServer(http.Dir(storage.ReceiptDir))))
+	return mux
+}
+
+var page = template.Must(template.New("p").Parse(`<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kas Transparan</title>
+<h1>Kas Transparan</h1>
+<p><b>Balance: Rp{{.Balance}}</b></p>
+{{if .BrokenAt}}<p style="color:red">CORRUPT DATA starting at entry number {{.BrokenAt}}</p>
+{{else}}<p style="color:green">Hash chain and signatures match</p>{{end}}
+<p>Treasurer public key: <code style="word-break:break-all">{{.PublicKey}}</code></p>
+{{if .LoggedIn}}<form method="post" action="/logout"><button>Log out</button></form>
+<form method="post" action="/record" enctype="multipart/form-data">
+  <select name="kind"><option value="in">in</option><option value="out">out</option></select>
+  <input name="amount" type="number" min="1" placeholder="Amount" required>
+  <input name="description" placeholder="Description" required>
+  <label>Receipt photo <input name="receipt" type="file" accept="image/jpeg,image/png"></label>
+  <button>Save</button>
+</form>
+{{else}}<form method="post" action="/login">
+  <input name="password" type="password" placeholder="Treasurer password" required>
+  <button>Log in</button>
+</form>{{end}}
+<ul>{{range .Entries}}
+  <li>#{{.Number}} {{.Time}} | {{.Kind}} Rp{{.Amount}} | {{.Description}} | <code>{{printf "%.12s" .Hash}}</code>{{if .Receipt}} | <a href="/receipts/{{.Receipt}}">receipt</a>{{end}}</li>
+{{end}}</ul>`))
+
+// verifyAll checks the hash chain, receipt contents, and signatures.
+// It returns the number of the first broken entry, or 0 if all intact.
+func (s *Server) verifyAll(entries []ledger.Entry) int {
+	if n := ledger.VerifyHashChain(entries); n != 0 {
+		return n
+	}
+	for i, e := range entries {
+		if !storage.ReceiptIntact(e.Receipt) {
+			return i + 1
+		}
+	}
+	for i, e := range entries {
+		if !auth.Verify(s.auth.PublicKey(), e.Hash, e.Sig) {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+func (s *Server) show(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entries, err := storage.Load()
+	if err != nil {
+		http.Error(w, "failed to read data", http.StatusInternalServerError)
+		return
+	}
+	err = page.Execute(w, map[string]any{"Entries": entries, "Balance": ledger.Balance(entries),
+		"BrokenAt": s.verifyAll(entries), "LoggedIn": s.auth.LoggedIn(r), "PublicKey": s.auth.PublicKeyHex()})
+	if err != nil {
+		log.Println(err)
+	}
+}
+
+func (s *Server) record(w http.ResponseWriter, r *http.Request) {
+	if !s.auth.LoggedIn(r) {
+		http.Error(w, "must be logged in", http.StatusUnauthorized)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxReceipt)
+	if err := r.ParseMultipartForm(maxReceipt); err != nil {
+		http.Error(w, "invalid form or photo too large", http.StatusBadRequest)
+		return
+	}
+	amount, err := strconv.ParseInt(r.FormValue("amount"), 10, 64)
+	kind := r.FormValue("kind")
+	desc := strings.TrimSpace(r.FormValue("description"))
+	if err != nil || amount <= 0 || desc == "" || (kind != "in" && kind != "out") {
+		http.Error(w, "invalid input", http.StatusBadRequest)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entries, err := storage.Load()
+	if err != nil || s.verifyAll(entries) != 0 {
+		http.Error(w, "data corrupt, recording stopped", http.StatusConflict)
+		return
+	}
+	receiptName, err := s.saveReceipt(r)
+	if err != nil {
+		http.Error(w, "failed to save receipt: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	e := ledger.Entry{Receipt: receiptName, Number: len(entries) + 1, Time: time.Now().Format(time.RFC3339),
+		Kind: kind, Amount: amount, Description: desc}
+	if len(entries) > 0 {
+		e.PrevHash = entries[len(entries)-1].Hash
+	}
+	e.Hash = ledger.ComputeHash(e)
+	e.Sig = s.auth.SignHash(e.Hash)
+	if err := storage.Save(append(entries, e)); err != nil {
+		http.Error(w, "failed to save", http.StatusInternalServerError)
+		return
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+// saveReceipt reads the optional receipt photo from the form and stores it.
+func (s *Server) saveReceipt(r *http.Request) (string, error) {
+	f, _, err := r.FormFile("receipt")
+	if errors.Is(err, http.ErrMissingFile) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return "", err
+	}
+	return storage.SaveReceiptBytes(b)
+}
