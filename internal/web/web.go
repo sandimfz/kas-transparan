@@ -63,18 +63,38 @@ var page = template.Must(template.New("p").Funcs(template.FuncMap{
   <button>Log in</button>
 </form>{{end}}
 <ul>{{range .Entries}}
-  <li>#{{.Number}} {{formatTime .Time}} | {{.Kind}} Rp{{.Amount}} | {{.Description}} | <code>{{printf "%.12s" .Hash}}</code>{{if .Receipt}} | <a href="/receipts/{{.Receipt}}">receipt</a>{{end}}</li>
-{{end}}</ul>`))
+  <li>#{{.Number}} <time datetime="{{.Time}}" data-time>{{formatTime .Time}}</time> | {{.Kind}} Rp{{.Amount}} | {{.Description}} | <code>{{printf "%.12s" .Hash}}</code>{{if .Receipt}} | <a href="/receipts/{{.Receipt}}">receipt</a>{{end}}</li>
+{{end}}</ul>
+<script>document.querySelectorAll("time[data-time]").forEach(function (el) {
+  var d = new Date(el.getAttribute("datetime"));
+  if (isNaN(d)) return;
+  var text = new Intl.DateTimeFormat("en-GB", {day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZoneName: "short"}).format(d);
+  var label = {"Asia/Jakarta": "WIB", "Asia/Makassar": "WITA", "Asia/Jayapura": "WIT"}[Intl.DateTimeFormat().resolvedOptions().timeZone];
+  el.textContent = label ? text.replace(/GMT[+-]\d+$/, label) : text;
+});</script>`))
 
-// formatTime renders a stored RFC3339 timestamp for display,
-// e.g. "2026-12-16T03:44:22Z" -> "16 Dec 2026, 03:44 UTC".
-// Display only: the stored value (and therefore its hash) never changes.
+// jakarta is the default display timezone when the visitor's browser
+// does not run the conversion script, and a fixed UTC+7 fallback when
+// tzdata is unavailable.
+var jakarta = func() *time.Location {
+	loc, err := time.LoadLocation("Asia/Jakarta")
+	if err != nil {
+		return time.FixedZone("WIB", 7*60*60)
+	}
+	return loc
+}()
+
+// formatTime renders a stored RFC3339 timestamp for display in
+// Asia/Jakarta (WIB), e.g. "2026-12-16T03:44:22Z" -> "16 Dec 2026, 10:44 WIB".
+// The inline script in the page then converts it to the viewer's own
+// timezone automatically. Display only: the stored value (and therefore
+// its hash) never changes.
 func formatTime(s string) string {
 	t, err := time.Parse(time.RFC3339, s)
 	if err != nil {
 		return s
 	}
-	return t.UTC().Format("02 Jan 2006, 15:04 MST")
+	return t.In(jakarta).Format("02 Jan 2006, 15:04 MST")
 }
 
 // verifyAll checks the hash chain, receipt contents, and signatures.
