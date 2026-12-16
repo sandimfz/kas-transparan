@@ -1,19 +1,19 @@
 # Kas Transparan
-Buku kas yang tidak bisa diubah diam-diam.
-## Tujuan
-1. Setiap transaksi terkunci ke transaksi sebelumnya dengan hash.
-2. Siapa pun bisa melihat apakah data lama diubah.
-3. Jangka panjang: banyak buku kas yang salinannya dijaga banyak node.
+A cash book that cannot be changed quietly.
+## Goals
+1. Every transaction is chained to the previous one with a hash.
+2. Anyone can see whether old data has been changed.
+3. Long term: many cash books whose copies are kept by many nodes.
 
-## Cara kerja
+## How it works
 ```mermaid
 flowchart LR
-  A[Pengguna isi form] --> B[Hitung hash = isi + hash sebelumnya]
-  B --> C[Simpan]
-  C --> D[Halaman kas + pemeriksaan]
+  A[User fills in the form] --> B[Compute hash = contents + previous hash]
+  B --> C[Save]
+  C --> D[Ledger page + verification]
 ```
-## Cakupan
-Ada: catat transaksi, saldo, foto nota, rantai hash, login bendahara, tanda tangan Ed25519. Halaman dan foto nota bisa dilihat siapa saja; hanya yang login bisa mencatat.
-Belum ada: persetujuan orang kedua, banyak buku, banyak node.
-## Batasan
-Siapa pun yang menguasai server bisa mengambil `kas.key` lalu menulis ulang data. Menghapus catatan paling akhir juga tidak terdeteksi. Salinan di node lain dan OpenTimestamps menutup celah ini. Catat kunci publik di tempat lain agar penggantian kunci ketahuan. Cadangkan `kas.key`.
+## Scope
+Available: record transactions, balance, receipt photos, hash chain, treasurer login, Ed25519 signatures. The page and receipt photos can be viewed by anyone; only logged-in users can record.
+Not yet: a second approver, many books, many nodes.
+## Limitations
+Anyone who controls the server can take `kas.key` and then rewrite the data. Deleting the last entry is also undetected. Copies on other nodes and OpenTimestamps close these gaps. Record the public key elsewhere so key replacement is detected. Back up `kas.key`.
