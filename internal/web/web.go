@@ -34,6 +34,10 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /login", s.auth.Login)
 	mux.HandleFunc("POST /logout", s.auth.Logout)
+	mux.HandleFunc("POST /passkey/register/begin", s.auth.RegisterPasskeyBegin)
+	mux.HandleFunc("POST /passkey/register/finish", s.auth.RegisterPasskeyFinish)
+	mux.HandleFunc("POST /passkey/login/begin", s.auth.LoginPasskeyBegin)
+	mux.HandleFunc("POST /passkey/login/finish", s.auth.LoginPasskeyFinish)
 	mux.HandleFunc("GET /{$}", s.show)
 	mux.HandleFunc("POST /record", s.record)
 	mux.Handle("GET /receipts/", http.StripPrefix("/receipts/", http.FileServer(http.Dir(storage.ReceiptDir))))
@@ -51,6 +55,7 @@ var page = template.Must(template.New("p").Funcs(template.FuncMap{
 {{else}}<p style="color:green">Hash chain and signatures match</p>{{end}}
 <p>Treasurer public key: <code style="word-break:break-all">{{.PublicKey}}</code></p>
 {{if .LoggedIn}}<form method="post" action="/logout"><button>Log out</button></form>
+<p>Passkeys registered: {{.PasskeyCount}} <button type="button" id="passkeyRegister" hidden>Add passkey</button></p>
 <form method="post" action="/record" enctype="multipart/form-data">
   <select name="kind"><option value="in">in</option><option value="out">out</option></select>
   <input name="amount" type="number" min="1" placeholder="Amount" required>
@@ -58,7 +63,8 @@ var page = template.Must(template.New("p").Funcs(template.FuncMap{
   <label>Receipt photo <input name="receipt" type="file" accept="image/jpeg,image/png"></label>
   <button>Save</button>
 </form>
-{{else}}<form method="post" action="/login">
+{{else}}<button type="button" id="passkeyLogin" hidden>Log in with passkey</button>
+<form method="post" action="/login">
   <input name="password" type="password" placeholder="Treasurer password" required>
   <button>Log in</button>
 </form>{{end}}
@@ -71,7 +77,55 @@ var page = template.Must(template.New("p").Funcs(template.FuncMap{
   var text = new Intl.DateTimeFormat("en-GB", {day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZoneName: "short"}).format(d);
   var label = {"Asia/Jakarta": "WIB", "Asia/Makassar": "WITA", "Asia/Jayapura": "WIT"}[Intl.DateTimeFormat().resolvedOptions().timeZone];
   el.textContent = label ? text.replace(/GMT[+-]\d+$/, label) : text;
-});</script>`))
+});</script>
+<script>
+(function () {
+  var supported = !!(window.PublicKeyCredential && window.isSecureContext);
+  document.querySelectorAll("#passkeyLogin,#passkeyRegister").forEach(function (el) { if (supported) el.hidden = false; });
+  if (!supported) return;
+  function b64ToBuf(v) {
+    if (Array.isArray(v)) return Uint8Array.from(v).buffer;
+    var s = String(v).replace(/-/g, "+").replace(/_/g, "/");
+    while (s.length % 4) s += "=";
+    var bin = atob(s), bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes.buffer;
+  }
+  function credList(list) {
+    return (list || []).map(function (c) { return {type: c.type || "public-key", id: b64ToBuf(c.id)}; });
+  }
+  async function postJSON(url, body) {
+    var res = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: body ? JSON.stringify(body) : undefined});
+    var data = await res.json().catch(function () { return {error: "request failed"}; });
+    if (!res.ok) throw new Error(data.error || "request failed");
+    return data;
+  }
+  var loginBtn = document.getElementById("passkeyLogin");
+  if (loginBtn) loginBtn.addEventListener("click", async function () {
+    try {
+      var options = await postJSON("/passkey/login/begin");
+      options.publicKey.challenge = b64ToBuf(options.publicKey.challenge);
+      options.publicKey.allowCredentials = credList(options.publicKey.allowCredentials);
+      var credential = await navigator.credentials.get({publicKey: options.publicKey});
+      await postJSON("/passkey/login/finish", credential.toJSON());
+      location.href = "/";
+    } catch (e) { alert(e.message); }
+  });
+  var registerBtn = document.getElementById("passkeyRegister");
+  if (registerBtn) registerBtn.addEventListener("click", async function () {
+    try {
+      var options = await postJSON("/passkey/register/begin");
+      var pk = options.publicKey;
+      pk.challenge = b64ToBuf(pk.challenge);
+      pk.user.id = b64ToBuf(pk.user.id);
+      pk.excludeCredentials = credList(pk.excludeCredentials);
+      var credential = await navigator.credentials.create({publicKey: pk});
+      await postJSON("/passkey/register/finish", credential.toJSON());
+      location.reload();
+    } catch (e) { alert(e.message); }
+  });
+})();
+</script>`))
 
 // jakarta is the default display timezone when the visitor's browser
 // does not run the conversion script, and a fixed UTC+7 fallback when
@@ -137,7 +191,8 @@ func (s *Server) show(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	err = page.Execute(w, map[string]any{"Entries": display, "Balance": ledger.Balance(entries),
-		"BrokenAt": s.verifyAll(entries), "LoggedIn": s.auth.LoggedIn(r), "PublicKey": s.auth.PublicKeyHex()})
+		"BrokenAt": s.verifyAll(entries), "LoggedIn": s.auth.LoggedIn(r), "PublicKey": s.auth.PublicKeyHex(),
+		"PasskeyCount": s.auth.PasskeyCount()})
 	if err != nil {
 		log.Println(err)
 	}

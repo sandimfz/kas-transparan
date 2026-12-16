@@ -62,14 +62,20 @@ type Authenticator struct {
 	sessions   map[string]time.Time // token -> expiry
 
 	loginMu sync.Mutex
+
+	passkeyFile string
+	pendingMu   sync.Mutex
+	pending     map[string]pendingCeremony
 }
 
 func New(password string, private ed25519.PrivateKey) *Authenticator {
 	return &Authenticator{
-		private:  private,
-		public:   private.Public().(ed25519.PublicKey),
-		password: password,
-		sessions: map[string]time.Time{},
+		private:     private,
+		public:      private.Public().(ed25519.PublicKey),
+		password:    password,
+		sessions:    map[string]time.Time{},
+		passkeyFile: passkeyFile,
+		pending:     map[string]pendingCeremony{},
 	}
 }
 
@@ -107,17 +113,25 @@ func (a *Authenticator) Login(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "wrong password", http.StatusUnauthorized)
 		return
 	}
-	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
+	if err := a.startSession(w); err != nil {
 		http.Error(w, "login failed", http.StatusInternalServerError)
 		return
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+// startSession creates a login session and sets its cookie.
+func (a *Authenticator) startSession(w http.ResponseWriter) error {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return err
 	}
 	token := hex.EncodeToString(buf)
 	a.sessionsMu.Lock()
 	a.sessions[token] = time.Now().Add(8 * time.Hour)
 	a.sessionsMu.Unlock()
 	a.setCookie(w, token, 8*3600)
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	return nil
 }
 
 func (a *Authenticator) Logout(w http.ResponseWriter, r *http.Request) {
