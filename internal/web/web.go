@@ -91,7 +91,19 @@ func (s *Server) show(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to read data", http.StatusInternalServerError)
 		return
 	}
-	err = page.Execute(w, map[string]any{"Entries": entries, "Balance": ledger.Balance(entries),
+	// Display copy only: translate legacy kind values to English for the UI;
+	// the stored data and its hashes stay untouched.
+	display := make([]ledger.Entry, len(entries))
+	copy(display, entries)
+	for i := range display {
+		switch display[i].Kind {
+		case "masuk":
+			display[i].Kind = "in"
+		case "keluar":
+			display[i].Kind = "out"
+		}
+	}
+	err = page.Execute(w, map[string]any{"Entries": display, "Balance": ledger.Balance(entries),
 		"BrokenAt": s.verifyAll(entries), "LoggedIn": s.auth.LoggedIn(r), "PublicKey": s.auth.PublicKeyHex()})
 	if err != nil {
 		log.Println(err)
