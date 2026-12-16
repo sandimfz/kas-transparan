@@ -40,7 +40,9 @@ func (s *Server) Handler() http.Handler {
 	return mux
 }
 
-var page = template.Must(template.New("p").Parse(`<!doctype html>
+var page = template.Must(template.New("p").Funcs(template.FuncMap{
+	"formatTime": formatTime,
+}).Parse(`<!doctype html>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Kas Transparan</title>
 <h1>Kas Transparan</h1>
@@ -61,8 +63,19 @@ var page = template.Must(template.New("p").Parse(`<!doctype html>
   <button>Log in</button>
 </form>{{end}}
 <ul>{{range .Entries}}
-  <li>#{{.Number}} {{.Time}} | {{.Kind}} Rp{{.Amount}} | {{.Description}} | <code>{{printf "%.12s" .Hash}}</code>{{if .Receipt}} | <a href="/receipts/{{.Receipt}}">receipt</a>{{end}}</li>
+  <li>#{{.Number}} {{formatTime .Time}} | {{.Kind}} Rp{{.Amount}} | {{.Description}} | <code>{{printf "%.12s" .Hash}}</code>{{if .Receipt}} | <a href="/receipts/{{.Receipt}}">receipt</a>{{end}}</li>
 {{end}}</ul>`))
+
+// formatTime renders a stored RFC3339 timestamp for display,
+// e.g. "2026-12-16T03:44:22Z" -> "16 Dec 2026, 03:44 UTC".
+// Display only: the stored value (and therefore its hash) never changes.
+func formatTime(s string) string {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return s
+	}
+	return t.UTC().Format("02 Jan 2006, 15:04 MST")
+}
 
 // verifyAll checks the hash chain, receipt contents, and signatures.
 // It returns the number of the first broken entry, or 0 if all intact.
